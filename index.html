@@ -312,6 +312,7 @@ const SEED_TEMPLATES = [
 
 const KEY = 'training-log.v1';
 const BACKUP_NUDGE_DAYS = 14;
+const FORGOTTEN_MS = 45 * 60000;
 
 function freshState() {
   const exercises = {};
@@ -327,17 +328,55 @@ function freshState() {
   };
 }
 
-function load() {
+function isLog(d) {
+  return !!d && d.version === 1 && Array.isArray(d.sessions) && Array.isArray(d.templates) &&
+    !!d.exercises && typeof d.exercises === 'object';
+}
+// A log from an older build or an edited backup may miss a field: fill it from the defaults.
+function complete(d) {
+  const f = freshState();
+  return Object.assign({}, f, d, {
+    exercises: Object.assign({}, f.exercises, d.exercises),
+    settings: Object.assign({}, f.settings, d.settings),
+  });
+}
+
+// A log this build can't read is set aside, never overwritten: the next save
+// would otherwise replace every past session with an empty log.
+const UNREADABLE = KEY + '.unreadable';
+let saveBlocked = false;
+function setAside(raw) {
   try {
-    const raw = localStorage.getItem(KEY);
-    if (!raw) return freshState();
-    const s = JSON.parse(raw);
-    if (!s || s.version !== 1) return freshState();
-    return s;
-  } catch (e) { return freshState(); }
+    const kept = localStorage.getItem(UNREADABLE);
+    if (kept === raw) return;
+    localStorage.setItem(kept == null ? UNREADABLE : UNREADABLE + '.' + Date.now(), raw);
+  } catch (e) { saveBlocked = true; }
+}
+function unreadableKeys() {
+  const keys = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k.startsWith(UNREADABLE)) keys.push(k);
+    }
+  } catch (e) {}
+  return keys;
+}
+
+function load() {
+  let raw = null;
+  try { raw = localStorage.getItem(KEY); } catch (e) {}
+  if (!raw) return freshState();
+  try {
+    const d = JSON.parse(raw);
+    if (isLog(d)) return complete(d);
+  } catch (e) {}
+  setAside(raw);
+  return freshState();
 }
 let saveFailed = false;
 function save() {
+  if (saveBlocked) { saveFailed = true; return; }
   try { localStorage.setItem(KEY, JSON.stringify(S)); saveFailed = false; }
   catch (e) { saveFailed = true; }
 }
@@ -371,6 +410,11 @@ function daysAgo(ts) {
   const a = new Date(ts); a.setHours(0, 0, 0, 0);
   const b = new Date(); b.setHours(0, 0, 0, 0);
   return Math.round((b - a) / 86400000);
+}
+// Local calendar date. toISOString is UTC, so an evening export would carry tomorrow's date.
+function isoDate(ts) {
+  const d = new Date(ts), p = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
 }
 function agoLabel(ts) {
   const d = daysAgo(ts);
@@ -581,7 +625,10 @@ function toggleSet(entryId, i) {
     if (st.r === '' || st.r == null) st.r = String(ph.r);
     if (e.kind === 'wr' && num(st.w) == null) { alert('Enter a weight for this set first.'); return; }
     st.done = true;
-    if (!ui.editing) { unlockAudio(); startRest(restFor(en)); }
+    if (!ui.editing) {
+      sess.lastSetAt = Date.now();
+      unlockAudio(); startRest(restFor(en));
+    }
   } else {
     st.done = false;
   }
@@ -628,6 +675,12 @@ function viewToday() {
   h += '<p class="muted">' + fmtDate(Date.now(), { weekday: 'long', month: 'long', day: 'numeric' }) + '</p>';
 
   if (saveFailed) h += '<div class="banner terra">This phone refused to save. Export a backup from Settings now.</div>';
+  if (unreadableKeys().length) {
+    h += '<div class="banner terra"><b>Your previous log could not be read.</b> It was set aside, not erased. ' +
+      'Save the copy, or import your last backup from Settings. ' +
+      '<div class="row" style="gap:8px"><button class="btn ghost" data-a="aside-save">Save the copy</button>' +
+      '<button class="btn ghost danger" data-a="aside-drop">Remove it</button></div></div>';
+  }
   const lb = S.settings.lastBackupAt;
   if (S.sessions.length && (!lb || daysAgo(lb) >= BACKUP_NUDGE_DAYS)) {
     h += '<div class="banner gold"><b>Back up your log.</b> ' +
@@ -962,20 +1015,40 @@ function renderSheet() {
   box.innerHTML = h;
 }
 
+function defaultEntry(exId, sets) {
+  const e = exById(exId);
+  return e.kind === 'time' ? t(exId, sets, 30, 45) : t(exId, sets, e.compound ? 8 : e.core ? 10 : 12);
+}
+/* Swapping halfway through an exercise (usually for the back) must not move the
+   sets already done to the new lift: they stay where they are, and the sets left
+   become a new entry right after. Its target keeps the full set count, so a
+   shortened exercise never counts toward adding weight. */
+function swapEntry(sess, en, exId) {
+  const from = exById(en.ex), to = exById(exId);
+  let target = en.target;
+  if ((from.kind === 'time') !== (to.kind === 'time')) {
+    const d = defaultEntry(exId, target.sets);
+    target = { sets: d.sets, lo: d.lo, hi: d.hi };
+  }
+  const left = en.sets.filter(s => !s.done);
+  left.forEach(s => { s.w = ''; s.r = ''; });
+  if (ui.editing || !left.length || left.length === en.sets.length) {
+    en.ex = exId; en.target = target;
+    return;
+  }
+  en.sets = en.sets.filter(s => s.done);
+  sess.entries.splice(sess.entries.indexOf(en) + 1, 0,
+    { id: uid(), ex: exId, warmup: en.warmup, target: Object.assign({}, target), sets: left });
+}
+
 function applyPick(exId) {
   const p = ui.pick;
   if (p.mode === 'swap') {
-    const en = findEntry(p.entryId);
-    en.ex = exId;
-    en.sets.forEach(s => { if (!s.done) { s.w = ''; } });
+    swapEntry(workingSession(), findEntry(p.entryId), exId);
   } else if (p.mode === 'add') {
-    const e = exById(exId);
-    const tplEntry = e.kind === 'time' ? t(exId, 3, 30, 45) : t(exId, 3, e.compound ? 8 : 12);
-    workingSession().entries.push(makeEntry(tplEntry));
+    workingSession().entries.push(makeEntry(defaultEntry(exId, 3)));
   } else if (p.mode === 'tpl-add') {
-    const e = exById(exId);
-    const x = S.templates.find(y => y.id === ui.tplEdit);
-    x.entries.push(e.kind === 'time' ? t(exId, 3, 30, 45) : t(exId, 3, e.compound ? 8 : 12));
+    S.templates.find(y => y.id === ui.tplEdit).entries.push(defaultEntry(exId, 3));
   }
   ui.pick = null;
   save(); render();
@@ -986,10 +1059,15 @@ function applyPick(exId) {
    ════════════════════════════════════════════════════════════════════ */
 
 async function exportData() {
-  const stamp = new Date().toISOString().slice(0, 10);
-  const name = 'training-log-' + stamp + '.json';
+  const name = 'training-log-' + isoDate(Date.now()) + '.json';
   const out = Object.assign({}, S, { exportedAt: Date.now() });
-  const blob = new Blob([JSON.stringify(out, null, 1)], { type: 'application/json' });
+  if (!await shareJson(name, JSON.stringify(out, null, 1))) return;
+  S.settings.lastBackupAt = Date.now();
+  save(); render();
+}
+// Share sheet where there is one, download otherwise. False when the sheet was closed.
+async function shareJson(name, text) {
+  const blob = new Blob([text], { type: 'application/json' });
   let ok = false;
   try {
     const file = new File([blob], name, { type: 'application/json' });
@@ -998,7 +1076,7 @@ async function exportData() {
       ok = true;
     }
   } catch (e) {
-    if (e && e.name === 'AbortError') return;   // closed the share sheet: no backup happened
+    if (e && e.name === 'AbortError') return false;   // closed the share sheet: no backup happened
   }
   if (!ok) {
     const a = document.createElement('a');
@@ -1006,7 +1084,12 @@ async function exportData() {
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }
-  S.settings.lastBackupAt = Date.now();
+  return true;
+}
+// The whole log changes at once (import, erase): nothing on screen may point at the old one.
+function replaceLog(next) {
+  S = next; saveBlocked = false; dropWake();
+  Object.assign(ui, { pick: null, progressEx: null, editing: null, tplEdit: null, summary: null });
   save(); render();
 }
 function importData(file) {
@@ -1014,10 +1097,11 @@ function importData(file) {
   r.onload = () => {
     try {
       const d = JSON.parse(r.result);
-      if (!d || d.version !== 1 || !Array.isArray(d.sessions) || !d.exercises || !Array.isArray(d.templates)) throw new Error('shape');
-      if (!confirm('Replace everything on this phone with this backup (' + d.sessions.length + ' sessions)?')) return;
+      if (!isLog(d)) throw new Error('shape');
+      if (!confirm('Replace everything on this phone (' + S.sessions.length + ' sessions' + (S.active ? ' and the workout in progress' : '') +
+        ') with this backup (' + d.sessions.length + ' sessions)?')) return;
       delete d.exportedAt;
-      S = d; save(); ui.summary = null; ui.editing = null; render();
+      replaceLog(complete(d));
       alert('Backup restored.');
     } catch (e) { alert('That file is not a Training Log backup.'); }
   };
@@ -1044,7 +1128,10 @@ document.addEventListener('click', ev => {
     case 'start': ui.todayPick = null; startWorkout(v); break;
     case 'set': toggleSet(eid, i); break;
     case 'add-set': { const en = findEntry(eid); const last = en.sets[en.sets.length - 1]; en.sets.push({ w: last ? last.w : '', r: '', done: false }); save(); render(); break; }
-    case 'rm-set': { const en = findEntry(eid); en.sets.pop(); save(); render(); break; }
+    case 'rm-set': {
+      const en = findEntry(eid);
+      if (en.sets[en.sets.length - 1].done && !confirm('Remove the last set? It is already logged.')) break;
+      en.sets.pop(); save(); render(); break; }
     case 'move': {
       const arr = sess.entries, k = arr.findIndex(x => x.id === eid), j = k + (+v);
       if (j >= 0 && j < arr.length) { [arr[k], arr[j]] = [arr[j], arr[k]]; save(); render(); }
@@ -1088,7 +1175,8 @@ document.addEventListener('click', ev => {
       const open = S.active.entries.reduce((n, en) => n + en.sets.filter(s => !s.done).length, 0);
       if (open && !confirm(open + ' set' + (open > 1 ? 's' : '') + ' not ticked. They won\'t be saved. Finish anyway?')) break;
       const done = S.active;
-      done.end = Date.now();
+      // Finished long after the last set: the phone was put away, not the workout going on.
+      done.end = done.lastSetAt && Date.now() - done.lastSetAt > FORGOTTEN_MS ? done.lastSetAt : Date.now();
       done.entries = done.entries.map(en => Object.assign(en, { sets: en.sets.filter(s => s.done) })).filter(en => en.sets.length);
       S.sessions.push(done); S.active = null; S.timer = null; dropWake();
       ui.summary = done.id; save(); render(); window.scrollTo(0, 0);
@@ -1113,9 +1201,13 @@ document.addEventListener('click', ev => {
       break;
     case 'unit': S.settings.unit = v; save(); render(); break;
     case 'export': exportData(); break;
+    case 'aside-save': unreadableKeys().forEach((k, n) => shareJson('training-log-unreadable' + (n ? '-' + (n + 1) : '') + '.json', localStorage.getItem(k))); break;
+    case 'aside-drop':
+      if (confirm('Erase the log that could not be read? Save the copy first if you have no backup.')) { unreadableKeys().forEach(k => localStorage.removeItem(k)); render(); }
+      break;
     case 'reset':
       if (confirm('Erase every session and template on this phone?') && confirm('Really? Export first if you might want it back.')) {
-        S = freshState(); save(); ui.summary = null; render();
+        replaceLog(freshState());
       }
       break;
     case 'tpl-edit': ui.tplEdit = v; render(); window.scrollTo(0, 0); break;
@@ -1165,7 +1257,12 @@ document.addEventListener('change', ev => {
   if (k === 'progress-ex') { ui.progressEx = el.value; render(); }
   else if (k === 'tpl-active') { S.templates.find(x => x.id === el.dataset.v).active = el.checked; save(); render(); }
   else if (k === 'tpl-warm') { S.templates.find(x => x.id === ui.tplEdit).entries[+el.dataset.i].warmup = el.checked; save(); }
-  else if (k === 'tpl-hi' || k === 'tpl-lo') { render(); }
+  else if (k === 'tpl-hi' || k === 'tpl-lo') {
+    // Checked on leaving the field, not while typing: "1" is on the way to "12".
+    const en = S.templates.find(x => x.id === ui.tplEdit).entries[+el.dataset.i];
+    if (en.hi < en.lo) { en.hi = en.lo; save(); }
+    render();
+  }
   else if (k === 'import' && el.files && el.files[0]) { importData(el.files[0]); el.value = ''; }
 });
 

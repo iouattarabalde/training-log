@@ -1,6 +1,6 @@
 // Offline shell. Everything the app needs is cached on first visit, so it opens
 // in a gym basement with no signal. Bump VERSION when a cached file changes.
-const VERSION = 'training-log-v2';
+const VERSION = 'training-log-v3';
 const SHELL = [
   './',
   'index.html',

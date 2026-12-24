@@ -15,12 +15,12 @@ signal once it has been opened online one time.
 | Tab | |
 |---|---|
 | **Today** | Shows the next session. It alternates the templates in rotation, and you can pick another one. Each exercise shows its target and a chip when it's time to progress. |
-| **Workout** | Each set row shows last time's numbers, greyed out. Tap ✓ to log them as they are, or type over them first. Ticking a set starts the rest timer. Swap, add or remove exercises, add sets, write notes. |
+| **Workout** | Each set row shows last time's numbers, greyed out. Tap ✓ to log them as they are, or type over them first. Ticking a set starts the rest timer. Swap, add or remove exercises, add sets, write notes. Swap halfway through an exercise and the sets already logged stay under it. |
 | **History** | Every finished session. Tap one to edit or delete it. |
 | **Progress** | For each exercise: top set, estimated 1RM, volume, and bests. Bodyweight core work shows reps or hold time. |
 | **Settings** | lb or kg, rest times, template editor, backup. |
 
-The templates are seeded from `SKILL_training-program-builder.md` in AI-Master-Context:
+The templates are seeded from `SKILL_training-program-builder.md` in IsmaelOS:
 Session A (Chest & Back), Session B (Shoulders, Arms & Abs), and Legs & Abs switched off.
 Core rehab is in every session.
 
@@ -48,12 +48,14 @@ nothing personal is in this repo.
 - **Deleting the home-screen icon deletes the log.** Clearing Safari data can delete it too.
   Export first.
 - Import restores a backup file and replaces everything currently on the phone.
+- **A log the app can't read is set aside, not overwritten.** Today shows a banner to save that copy.
 
 ## iOS limits
 
 - **When rest ends with the phone locked, nothing alerts you.** The beep only plays with the app
   open. The app keeps the screen awake during a workout, so the normal case is covered. A
   timer left running still shows the right time when you come back to the app.
+- **Forgot to tap Finish?** After 45 minutes without a set, the workout ends at its last set.
 - **Silent mode may mute the beep.** The timer bar also turns green and pulses.
 - No vibration, no Apple Health, no Watch. Those need a native app.
 
@@ -66,3 +68,4 @@ nothing personal is in this repo.
 | `manifest.webmanifest` | Home-screen name, colours, icons |
 | `vendor/chart.umd.min.js` | Chart.js 4.4.1, same copy as `acheter-vs-louer` |
 | `favicon.svg` | Source for every icon PNG |
+| `test.mjs` | `node --test`, runs the app's script against a stub page |
