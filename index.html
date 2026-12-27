@@ -15,7 +15,7 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<script src="vendor/chart.umd.min.js"></script>
+<script defer src="vendor/chart.umd.min.js"></script>
 <style>
   :root {
     --bg: #F7F4EF;
@@ -403,9 +403,14 @@ function toKg(w, unit) { return unit === 'kg' ? w : w / LB_PER_KG; }
 function num(v) { const n = parseFloat(String(v).replace(',', '.')); return isFinite(n) ? n : null; }
 function fmtN(n) { return n == null ? '' : (Math.round(n * 10) / 10).toString(); }
 function fmtSecs(s) { s = Math.max(0, Math.ceil(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
+// Building a date format is slow and History shows hundreds of dates: each one is built once.
+const dateFormats = {};
 function fmtDate(ts, opts) {
-  return new Date(ts).toLocaleDateString('en-CA', opts || { weekday: 'short', month: 'short', day: 'numeric' });
+  opts = opts || { weekday: 'short', month: 'short', day: 'numeric' };
+  const k = JSON.stringify(opts);
+  return (dateFormats[k] || (dateFormats[k] = new Intl.DateTimeFormat('en-CA', opts))).format(ts);
 }
+const count = new Intl.NumberFormat('en-CA');
 function daysAgo(ts) {
   const a = new Date(ts); a.setHours(0, 0, 0, 0);
   const b = new Date(); b.setHours(0, 0, 0, 0);
@@ -433,7 +438,9 @@ function restFor(entry) {
 }
 function e1rm(w, r) { return r <= 1 ? w : w * (1 + r / 30); }   // Epley
 
-function completed() { return S.sessions.slice().sort((a, b) => b.start - a.start); }
+// Newest first. Sorted once per screen: a workout asks for it for every set.
+let sorted = null;
+function completed() { return sorted || S.sessions.slice().sort((a, b) => b.start - a.start); }
 
 // Last logged entry for an exercise, before a given time, same warm-up flag.
 function lastEntry(exId, warmup, before) {
@@ -655,6 +662,10 @@ function renderNav() {
 }
 
 function render() {
+  sorted = completed();
+  try { renderAll(); } finally { sorted = null; }
+}
+function renderAll() {
   renderNav();
   const v = $('#view');
   if (ui.editing) v.innerHTML = viewWorkout(ui.editing, true);
@@ -783,7 +794,7 @@ function viewSummary() {
   let h = '<h1>Done</h1><p class="muted">' + esc(s.name) + ' · ' + fmtDate(s.start) + '</p>';
   h += '<div class="stats"><div class="stat"><div class="v">' + st.mins + '</div><div class="l">minutes</div></div>' +
        '<div class="stat"><div class="v">' + st.sets + '</div><div class="l">work sets</div></div>' +
-       '<div class="stat"><div class="v">' + st.vol.toLocaleString('en-CA') + '</div><div class="l">volume ' + s.unit + '</div></div></div>';
+       '<div class="stat"><div class="v">' + count.format(st.vol) + '</div><div class="l">volume ' + s.unit + '</div></div></div>';
   h += '<h2>Next time</h2><div class="card tight">';
   const all = completed();
   const seen = {};
@@ -811,7 +822,7 @@ function viewHistory() {
     const st = sessionStats(s);
     h += '<button class="hist-item" data-a="open-session" data-v="' + s.id + '">' +
       '<div class="h-top"><span>' + esc(s.name) + (s.lumbar ? ' <span class="chip terra">back</span>' : '') + '</span><span class="muted small">' + fmtDate(s.start) + '</span></div>' +
-      '<div class="h-sub">' + st.sets + ' sets · ' + st.vol.toLocaleString('en-CA') + ' ' + s.unit + (st.mins != null ? ' · ' + st.mins + ' min' : '') + '</div>' +
+      '<div class="h-sub">' + st.sets + ' sets · ' + count.format(st.vol) + ' ' + s.unit + (st.mins != null ? ' · ' + st.mins + ' min' : '') + '</div>' +
       (s.notes ? '<div class="h-sub">' + esc(s.notes) + '</div>' : '') +
     '</button>';
   });
@@ -859,7 +870,7 @@ function viewProgress() {
     const bestV = Math.max.apply(null, pts.map(p => p.vol));
     h += '<div class="stats"><div class="stat"><div class="v">' + fmtN(bestW) + '</div><div class="l">top ' + u + '</div></div>' +
          '<div class="stat"><div class="v">' + fmtN(bestE) + '</div><div class="l">best e1RM</div></div>' +
-         '<div class="stat"><div class="v">' + bestV.toLocaleString('en-CA') + '</div><div class="l">best volume</div></div></div>';
+         '<div class="stat"><div class="v">' + count.format(bestV) + '</div><div class="l">best volume</div></div></div>';
     h += '<div class="card"><h2 style="margin-top:0">Weight (' + u + ')</h2><div class="chart-box"><canvas id="c1"></canvas></div></div>';
     h += '<div class="card"><h2 style="margin-top:0">Volume (' + u + ' × reps)</h2><div class="chart-box"><canvas id="c2"></canvas></div></div>';
   } else {

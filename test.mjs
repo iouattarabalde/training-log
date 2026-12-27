@@ -133,3 +133,16 @@ test('suggests more weight after two full sessions at the same weight, not after
   assert.equal(full('100'), '↑ Add weight');
   assert.equal(full('105'), null);
 });
+
+test('a finished workout is first in History straight away', () => {
+  const a = app();
+  for (const w of ['100', '105']) {
+    a.run("startWorkout('A')");
+    tick(a, 'bench-press', 0, w, '8');
+    a.click({ a: 'finish' });
+    a.run('S.sessions.forEach(s => { s.start -= 864e5; s.end -= 864e5; })');
+  }
+  a.run("ui.summary = null; ui.tab = 'history'; render()");
+  const html = a.nodes['#view'].innerHTML, ids = a.state().sessions.map((s) => s.id);
+  assert.ok(html.indexOf(ids[1]) > 0 && html.indexOf(ids[1]) < html.indexOf(ids[0]));
+});
